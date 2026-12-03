@@ -1,0 +1,8 @@
+Virtual Window / head-tracked-3d-display
+Upstream: https://github.com/VintagePhebe/head-tracked-3d-display
+Revision: 05a5f3752fbdb74c1bcb710f3a8716b5f46f6617
+Authors: VintagePhebe and upstream contributors
+License as declared in the upstream package.json: MIT
+
+Adapted upstream modules are under src/config, src/perf, src/projection,
+src/render, src/scenes and src/tracking.
