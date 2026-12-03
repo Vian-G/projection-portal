@@ -11,7 +11,13 @@ export function setup(display: string, send: (action: string, data?: unknown) =>
   const photo = get<HTMLImageElement>('wall');
   const step = get('step');
   const capture = get<HTMLButtonElement>('capture');
-  const auto = get<HTMLButtonElement>('auto-fit');
+  let auto = get<HTMLButtonElement>('auto-fit');
+  if (!auto) {
+    auto = document.createElement('button');
+    auto.id = 'auto-fit';
+    auto.textContent = 'Auto-fit';
+    capture.insertAdjacentElement('afterend', auto);
+  }
   const undo = get<HTMLButtonElement>('undo');
   const meters = get('measurements');
   const width = get<HTMLInputElement>('width');
@@ -29,12 +35,53 @@ export function setup(display: string, send: (action: string, data?: unknown) =>
   let autoPhase: 'blank' | 'filled' | null = null;
   let blank: WallSnapshot | undefined;
 
+  let attempts = 0;
+  const maxAttempts = 6;
+  const candidates: WallCalibration[] = [];
+
+  const distance = (a: number[], b: number[]) =>
+    Math.hypot(...a.map((v,i) => v-b[i]));
+
+  const dot = (a: number[], b: number[]) =>
+    a.reduce((sum,v,i) => sum+v*b[i],0);
+
+  function agrees(a: WallCalibration,b: WallCalibration) {
+    return distance(a.center,b.center) < .035 &&
+      Math.abs(a.widthM-b.widthM) < .035 &&
+      Math.abs(a.heightM-b.heightM) < .035 &&
+      dot(a.outward,b.outward) > .9975 &&
+      dot(a.right,b.right) > .9975;
+  }
+
+  function validate(c: WallCalibration) {
+    if (!Number.isFinite(c.fitMm) || c.fitMm > 35)
+      throw new Error('Unreliable wall plane');
+
+    if (!c.warp || c.warp.some(v => !Number.isFinite(v)))
+      throw new Error('Invalid projection warp');
+  }
+
+  function retry(reason: string) {
+    blank = undefined;
+
+    if (attempts >= maxAttempts) {
+      autoFailed('No consistent calibration: '+reason+
+        '. Previous calibration preserved.');
+      return;
+    }
+
+    step.textContent = 'Auto-fit capture '+
+      (attempts+1)+'/'+maxAttempts;
+
+    capturePattern('blank');
+  }
+
   const capturePattern = (pattern: 'blank' | 'filled') => {
     autoPhase = pattern;
     send('pattern', pattern);
     window.setTimeout(() => {
       if (autoPhase === pattern) send('capture');
-    }, 500);
+    }, 1000);
   };
 
   const startAuto = () => {
@@ -44,7 +91,9 @@ export function setup(display: string, send: (action: string, data?: unknown) =>
     undo.disabled = true;
     fitted = undefined;
     blank = undefined;
-    step.textContent = 'Keep the viewing area clear while the projector flashes.';
+    attempts = 0;
+    candidates.length = 0;
+    step.textContent = 'Auto-fit capture 1/'+maxAttempts;
     capturePattern('blank');
   };
 
@@ -126,25 +175,47 @@ export function setup(display: string, send: (action: string, data?: unknown) =>
   };
   return async (event: SetupEvent) => {
     if (event.type === 'auto-fit') { startAuto(); return; }
-    if (event.type === 'capture-error' && autoPhase) { autoFailed(event.message); return; }
+    if (event.type === 'capture-error' && autoPhase) {
+      attempts++;
+      retry(event.message);
+      return;
+    }
     if (event.type === 'wall' && autoPhase === 'blank') {
       blank = event;
       capturePattern('filled');
       return;
     }
     if (event.type === 'wall' && autoPhase === 'filled' && blank) {
+      attempts++;
       try {
         const corners = await detectWallOutline(blank, event);
         const calibration: WallCalibration = {
           ...calibrate(event, corners, true), display,
           eyeDownM: previous?.eyeDownM ?? .1, eyeForwardM: previous?.eyeForwardM ?? .17,
         };
+        validate(calibration);
+        candidates.push(calibration);
+
+        const matching = candidates.filter(
+          c => agrees(c,calibration)
+        );
+
+        if (matching.length < 3 ||
+            !matching.every(a => matching.every(b => agrees(a,b)))) {
+          retry('Waiting for consistent measurements');
+          return;
+        }
+
+        matching.sort((a,b) =>
+          (a.fitMm+a.cornerErrorMm)-
+          (b.fitMm+b.cornerErrorMm));
+
         autoPhase = null;
         blank = undefined;
         capture.disabled = auto.disabled = false;
-        send('auto-fit-save', calibration);
+        send('auto-fit-save',matching[0]);
       } catch (error) {
-        autoFailed((error as Error).message);
+        retry((error as Error).message);
       }
       return;
     }

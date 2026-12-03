@@ -40,6 +40,8 @@ static void Print(NSString *label, NSString *value) {
 @property BOOL useSudo;
 @property BOOL preferredMode;
 @property BOOL terminating;
+@property BOOL pendingAutoFit;
+@property BOOL setupReady;
 @property dispatch_source_t measureSignal;
 @property dispatch_source_t darkSignal;
 @end
@@ -205,6 +207,15 @@ static void Print(NSString *label, NSString *value) {
     [self.control makeKeyAndOrderFront:nil];
 }
 
+- (void)requestAutoFit {
+    self.pendingAutoFit = YES;
+    [self openSetup];
+    if (self.setupReady) {
+        self.pendingAutoFit = NO;
+        [self send:JSON(@{@"type": @"auto-fit"}) to:self.controlView];
+    }
+}
+
 - (void)showCameraError:(NSString *)message {
     [self send:JSON(@{@"type": @"camera-error", @"message": message}) to:self.portalView];
     [self send:JSON(@{@"type": @"capture-error", @"message": message}) to:self.controlView];
@@ -287,7 +298,10 @@ static void Print(NSString *label, NSString *value) {
     if ([action isEqual:@"ready"]) {
         Print(@"renderer", JSON(data));
         if (!self.simulated) [self startCamera];
-        if ([NSProcessInfo.processInfo.arguments containsObject:@"--calibrate"]) [self openSetup];
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"--auto-fit"])
+            [self requestAutoFit];
+        else if ([NSProcessInfo.processInfo.arguments containsObject:@"--calibrate"])
+            [self openSetup];
     } else if ([action isEqual:@"error"]) {
         Print(@"error", data);
         if (self.benchmark) [NSApp terminate:nil];
@@ -296,11 +310,24 @@ static void Print(NSString *label, NSString *value) {
         if (self.benchmark) [NSApp terminate:nil];
     } else if ([action isEqual:@"setup"]) {
         [self openSetup];
+    } else if ([action isEqual:@"auto-fit"]) {
+        [self requestAutoFit];
+    } else if ([action isEqual:@"setup-ready"] && message.webView == self.controlView) {
+        self.setupReady = YES;
+        if (self.pendingAutoFit) {
+            self.pendingAutoFit = NO;
+            [self send:JSON(@{@"type": @"auto-fit"}) to:self.controlView];
+        }
+    } else if ([action isEqual:@"pattern"] && message.webView == self.controlView) {
+        if ([@[@"blank", @"filled", @"border"] containsObject:data])
+            [self send:JSON(@{@"type": @"pattern", @"value": data}) to:self.portalView];
+    } else if ([action isEqual:@"auto-fit-error"]) {
+        Print(@"auto-fit error", data);
     } else if ([action isEqual:@"capture"]) {
         [self cameraCommand:"c"];
     } else if ([action isEqual:@"background"]) {
         [self cameraCommand:"b"];
-    } else if ([action isEqual:@"save"] && message.webView == self.controlView) {
+    } else if (([action isEqual:@"save"] || [action isEqual:@"auto-fit-save"]) && message.webView == self.controlView) {
         NSError *error = nil;
         if (![JSONData(data) writeToFile:self.calibrationPath options:NSDataWritingAtomic error:&error]) {
             [self send:JSON(@{@"type": @"capture-error", @"message": error.localizedDescription ?: @"Could not save calibration"})
@@ -320,6 +347,12 @@ static void Print(NSString *label, NSString *value) {
 - (void)windowWillClose:(NSNotification *)notification {
     if (notification.object == self.projector) [NSApp terminate:nil];
     if (notification.object == self.control) {
+        self.pendingAutoFit = NO;
+        self.setupReady = NO;
+        [self.controlView.configuration.userContentController
+            removeScriptMessageHandlerForName:@"portal"];
+        self.controlView = nil;
+        self.control = nil;
         [self send:@"{\"type\":\"mode\",\"setup\":false}" to:self.portalView];
         [self.projector makeKeyAndOrderFront:nil];
         [self.projector makeFirstResponder:self.portalView];

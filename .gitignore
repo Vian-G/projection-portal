@@ -10,3 +10,16 @@ target/
 calibration.json
 .env
 .env.*
+
+# Local runtime and dependencies
+*.bak-*
+outputs/portal/web/portal.js
+outputs/portal/web/garden-data.js
+work/spark.module.js
+work/vintage
+work/node-v*
+work/rust
+work/rs-sdk
+work/usb-sdk
+work/librealsense
+*.splat

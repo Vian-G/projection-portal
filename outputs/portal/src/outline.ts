@@ -30,6 +30,7 @@ function area(poly: Pair[]) {
 
 export function detectProjection(
   width: number, height: number, blank: Uint8ClampedArray, lit: Uint8ClampedArray,
+  thresholdScale = .26,
 ): Pair[] {
   const size = width * height;
   const differences = new Uint8Array(size);
@@ -47,7 +48,7 @@ export function detectProjection(
     if (count >= size * .008) break;
   }
   if (bright < 13) throw new Error('The camera saw too little change when the white rectangle flashed.');
-  const threshold = Math.max(9, Math.round(bright * .26));
+  const threshold = Math.max(9, Math.round(bright * thresholdScale));
 
   let largest = new Uint32Array(0);
   const queue = new Uint32Array(size);
@@ -127,5 +128,17 @@ export async function detectWallOutline(blank: WallSnapshot, lit: WallSnapshot):
     wallPixels(blank.jpeg, blank.width, blank.height),
     wallPixels(lit.jpeg, lit.width, lit.height),
   ]);
-  return detectProjection(lit.width, lit.height, a, b);
+  let lastError: unknown;
+
+  for (const threshold of [.26,.36,.18,.44]) {
+    try {
+      return detectProjection(
+        lit.width,lit.height,a,b,threshold
+      );
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError;
 }

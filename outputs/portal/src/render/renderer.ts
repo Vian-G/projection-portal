@@ -10,7 +10,7 @@ import type { Quality } from '../config/config';
 import { computeOffAxis, type OffAxisResult, type ScreenRect, type Vec3 } from '../projection/offAxis';
 
 const NEAR_PLANE = 0.02; // 2 cm
-const FAR_PLANE = 25.0; // 25 m
+const FAR_PLANE = 150.0; // 25 m
 
 export class OffAxisRenderer {
   readonly renderer: THREE.WebGLRenderer;

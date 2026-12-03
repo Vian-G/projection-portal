@@ -1,7 +1,9 @@
+import { PhotoScene } from './scenes/photoScene';
 import { PerfMonitor } from './perf/perfMonitor';
 import { centeredScreen, projectToNdc, v3 } from './projection/offAxis';
 import { OffAxisRenderer } from './render/renderer';
 import { CalibrationScene } from './scenes/calibrationScene';
+import { VoxelScene } from './scenes/voxelScene';
 import { rasterCss } from './raster';
 import { setup } from './setup';
 import { HeadPoseFilter } from './tracking/headPose';
@@ -48,6 +50,18 @@ function projector() {
   const canvas = get<HTMLCanvasElement>('portal');
   const raster = get('raster');
   const pattern = get('pattern');
+
+  const autoRaster = document.createElement('div');
+  autoRaster.style.cssText =
+    'position:fixed;inset:0;background:black;' +
+    'z-index:2147483647;pointer-events:none;display:none';
+
+  const flash = document.createElement('div');
+  flash.style.cssText =
+    'position:absolute;inset:2.5%;background:white';
+
+  autoRaster.appendChild(flash);
+  document.body.appendChild(autoRaster);
   const hud = get('hud');
   const status = get('status');
   const controlLine = get('controls');
@@ -87,6 +101,30 @@ function projector() {
   let height = calibration?.heightM ?? .9;
   let screen = centeredScreen(width, height);
   const scene = new CalibrationScene(width, height);
+  let photo: PhotoScene | undefined;
+  let photoMode = false;
+
+  window.addEventListener('keydown', e => {
+    if (e.repeat || e.key.toLowerCase() !== 'g') return;
+    photoMode = !photoMode;
+
+    if (photoMode && !photo) {
+      try {
+        photo = new PhotoScene(renderer.renderer, center.z);
+      } catch (error) {
+        photoMode = false;
+        console.error(error);
+      }
+    }
+  });
+
+  const voxel = new VoxelScene(width, height);
+  let voxelMode = true;
+  window.addEventListener('keydown', (event) => {
+    if (event.key.toLowerCase() === 'v' && !event.repeat) {
+      voxelMode = !voxelMode;
+    }
+  });
   let simulated = host.simulated || !calibration;
   let setupMode = false;
   let cameraError = '';
@@ -117,7 +155,13 @@ function projector() {
     if (event.type === 'pose') latest = event;
     if (event.type === 'measure') measureAt = performance.now();
     if (event.type === 'dark') toggleDark();
-    if (event.type === 'pattern') pattern.dataset.pattern = event.value;
+    if (event.type === 'pattern') {
+      pattern.dataset.pattern = event.value;
+      autoRaster.style.display =
+        event.value === 'border' ? 'none' : 'block';
+      flash.style.display =
+        event.value === 'filled' ? 'block' : 'none';
+    }
     if (event.type === 'camera') {
       camera = `${event.name} · ${event.hz} Hz depth`;
       cameraError = '';
@@ -125,6 +169,7 @@ function projector() {
     if (event.type === 'camera-error' || event.type === 'capture-error') cameraError = event.message;
     if (event.type === 'mode') {
       setupMode = event.setup;
+      autoRaster.style.display = 'none';
       pattern.hidden = !setupMode;
       pattern.dataset.pattern = 'border';
       raster.hidden = setupMode;
@@ -136,6 +181,7 @@ function projector() {
       height = calibration.heightM;
       screen = centeredScreen(width, height);
       scene.setScreenSize(width, height);
+      voxel.setScreenSize(width, height);
       applyRasterWarp();
       center.z = neutralDistance(calibration);
       mouse.setDefaultDistance(center.z);
@@ -150,6 +196,7 @@ function projector() {
     switch (e.key.toLowerCase()) {
       case 'q': case 'escape': send('quit'); break;
       case 'c': send('setup'); break;
+      case 'a': send('auto-fit'); break;
       case 'b': send('background'); filter.reset(); lastGoodAt = -Infinity; break;
       case 's': simulated = !simulated; break;
       case 'h': hud.hidden = !hud.hidden; break;
@@ -203,7 +250,19 @@ function projector() {
       renderer.renderer.setClearColor(0, 1);
       renderer.renderer.clear();
     } else {
-      renderer.render(scene.scene);
+      voxel.update(performance.now());
+      
+      if (photoMode && photo?.ready) {
+        try {
+          renderer.render(photo.scene);
+        } catch (error) {
+          photoMode = false;
+          console.error(error);
+        }
+      } else {
+        renderer.render(voxelMode ? voxel.scene : scene.scene);
+      }
+
     }
     if (current) {
       current.draw++;
@@ -248,6 +307,8 @@ function projector() {
           sensorTimestampToRenderP50Ms: percentile(current.sensor, .5),
           sensorTimestampToRenderP95Ms: percentile(current.sensor, .95),
           rawRmsMm: rms(current.raw), filteredRmsMm: rms(current.filtered),
+          scene: photoMode && photo?.ready ? 'garden'
+            : voxelMode ? 'minecraft' : 'tunnel',
           simulated, blackRaster: dark, pinned, buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], gpu,
         });
         current = undefined;
@@ -257,12 +318,12 @@ function projector() {
     if (t - hudAt > 250) {
       hudAt = t;
       const info = cameraError || (frame && frame.background ? 'Learning empty background' : camera);
-      status.textContent = [`${perf.snapshot.fps.toFixed(1)} fps`, state,
+      status.textContent = [`${perf.snapshot.fps.toFixed(1)} fps`, state, photoMode ? photo?.status : '',
         `XYZ ${[eye.x, eye.y, eye.z].map(n => n.toFixed(2)).join(', ')} m`, info].filter(Boolean).join(' · ');
-      controlLine.textContent = !calibration ? 'C Calibrate wall · S Simulation · Q Quit'
+      controlLine.textContent = !calibration ? 'A Auto-fit · C Calibrate wall · S Simulation · Q Quit'
         : current ? 'Measuring for 10 s · stay still to measure jitter'
           : measureAt < Infinity ? 'Measurement starts in a few seconds'
-          : 'C Calibrate · B Empty background · S Simulate · M Measure · H Hide · Q Quit';
+          : 'A Auto-fit · C Calibrate · B Empty background · S Simulate · M Measure · H Hide · Q Quit';
     }
   }
   requestAnimationFrame(animate);
@@ -270,8 +331,13 @@ function projector() {
 
 try {
   if (host.setup) {
-    const accept = setup(host.display, send);
-    window.portalEvent = event => { if (event.type === 'wall' || event.type === 'capture-error') accept(event); };
+    const accept = setup(host.display, send, host.calibration);
+    window.portalEvent = event => {
+      if (event.type === 'wall' ||
+          event.type === 'capture-error' ||
+          event.type === 'auto-fit') accept(event);
+    };
+    send('setup-ready');
   } else projector();
 } catch (error) {
   send('error', String(error));
